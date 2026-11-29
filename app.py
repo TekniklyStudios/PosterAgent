@@ -1,0 +1,214 @@
+"""Run from this directory with: python -m streamlit run app.py"""
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+
+import streamlit as st
+from PIL import Image, UnidentifiedImageError
+
+from poster_files import PosterResult, load_output, uploaded_result
+
+ROOT = Path(__file__).resolve().parent
+st.set_page_config(page_title="Poster Studio", page_icon="✳", layout="wide")
+
+st.markdown("""
+<style>
+html, body, .stApp {font-family:'Segoe UI',Arial,sans-serif;}
+.stApp {background:#f7f8f5;}
+.block-container {max-width:1480px;padding:2.5rem 3rem 3rem;}
+header[data-testid="stHeader"] {background:transparent;}
+h1,h2,h3 {font-family:'Segoe UI',Arial,sans-serif!important;letter-spacing:-.04em!important;}
+h1 {font-size:2.5rem!important;font-weight:800!important;padding-bottom:.2rem!important;}
+h3 {font-size:1.15rem!important;letter-spacing:-.02em!important;}
+.brand {display:flex;gap:10px;align-items:center;font-size:16px;font-weight:700;letter-spacing:-.5px;}
+.brand-icon {display:grid;place-items:center;width:34px;height:34px;background:#27634f;color:#fff;border-radius:10px;font-size:25px;}
+.topnote {text-align:right;color:#738073;font-size:12px;padding-top:10px;letter-spacing:.03em;}
+.intro {font-size:15px;color:#758074;margin:0 0 29px;line-height:1.7;}
+.overline {color:#7a897d;font-size:10px;font-weight:700;letter-spacing:2px;margin:0 0 10px;}
+.pill {display:inline-block;color:#31664e;background:#e8f0e8;border:1px solid #d8e4d8;padding:5px 10px;border-radius:50px;font-size:11px;font-weight:600;}
+.helper {font-size:12px;color:#7c867d;line-height:1.65;}
+.stage-label {font-size:10px;letter-spacing:2px;color:#7d897e;text-align:center;margin-bottom:15px;}
+.stage-footer {font-size:11px;color:#889085;text-align:center;margin-top:15px;}
+div[data-testid="stVerticalBlockBorderWrapper"]>div {border-color:#e0e5dc!important;border-radius:16px!important;}
+div.st-key-controls {background:#fff;padding:23px;border:1px solid #e0e5dc;border-radius:16px;}
+div.st-key-preview {background-color:#eaf0e8;background-image:radial-gradient(#cad4c8 .7px,transparent .7px);background-size:14px 14px;padding:24px;border:1px solid #dde4d9;border-radius:12px;}
+div.st-key-preview [data-testid="stImage"] img {box-shadow:0 15px 32px #253d2728;border-radius:2px;}
+div[data-testid="stTabs"] button {font-size:13px!important;}
+button[kind="primary"] {border-radius:9px;min-height:44px;font-weight:600;}
+[data-testid="stDownloadButton"] button {min-height:42px;border-radius:8px;}
+[data-testid="stTextArea"] textarea {font-size:13px;line-height:1.7;}
+[data-testid="stWidgetLabel"] p {font-size:12px!important;font-weight:600;}
+div[data-testid="stExpander"] {border-color:#e1e7dc;border-radius:10px;}
+@media(max-width:800px){.block-container{padding:1.5rem 1rem}.topnote{display:none}h1{font-size:2rem!important}div.st-key-controls{padding:16px}div.st-key-preview{padding:16px}}
+</style>
+""", unsafe_allow_html=True)
+
+
+def secret(name):
+    value = os.environ.get(name, "")
+    if value:
+        return value
+    try:
+        return str(st.secrets.get(name, ""))
+    except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
+        return ""
+
+
+def example():
+    return PosterResult("Hawaii escape", (ROOT / "assets/example_poster.png").read_bytes(), "Saved notebook example")
+
+
+def remember(result):
+    current = hashlib.sha256(result.png).hexdigest()
+    history = [old for old in st.session_state.history if hashlib.sha256(old.png).hexdigest() != current]
+    st.session_state.history = [result, *history][:5]
+    st.session_state.result = result
+
+
+if "result" not in st.session_state:
+    st.session_state.result = example()
+    st.session_state.history = [st.session_state.result]
+
+brand, detail = st.columns([3, 2])
+with brand:
+    st.markdown('<div class="brand"><span class="brand-icon">✳</span> Poster Studio</div>', unsafe_allow_html=True)
+with detail:
+    st.markdown('<div class="topnote">A LITTLE INSPIRATION. A BEAUTIFUL IMPRESSION.</div>', unsafe_allow_html=True)
+st.markdown("<div style='height:30px'></div>", unsafe_allow_html=True)
+st.markdown('<div class="overline">YOUR IDEAS, BEAUTIFULLY PRESENTED</div>', unsafe_allow_html=True)
+st.title("Make something worth a second look.")
+st.markdown('<p class="intro">Turn your brief into a thoughtfully designed poster. Preview it here, then make it yours.</p>', unsafe_allow_html=True)
+
+controls, workspace = st.columns([1, 1.85], gap="large")
+with controls:
+    with st.container(key="controls"):
+        st.markdown('<div class="overline">01 / THE CREATIVE BRIEF</div>', unsafe_allow_html=True)
+        st.subheader("What are we making?")
+        mode = st.segmented_control("Workspace mode", ["Example", "Upload", "Generate"], default="Example", label_visibility="collapsed", width="stretch", on_change=lambda: st.session_state.pop("loaded_upload", None))
+        if mode == "Example":
+            st.markdown("A Hawaii getaway, brought to life.")
+            st.caption("Explore the finished poster saved in your notebook. No setup needed.")
+            st.text_area("Original brief", "Create a premium promotional poster for a Hawaii vacation using the retrieved facts and relevant photographs.", height=145, disabled=True)
+            st.markdown('<span class="pill">✦ &nbsp; Original notebook output</span>', unsafe_allow_html=True)
+            st.divider()
+            st.button("Show example poster", icon=":material/visibility:", width="stretch", on_click=lambda: remember(example()))
+        elif mode == "Upload":
+            st.caption("Bring in an output poster from Colab or your computer.")
+            upload = st.file_uploader("Poster image", type=["png", "jpg", "jpeg", "webp"], help="PNG, JPEG or WebP · up to 25 MB")
+            if upload is not None:
+                signature = hashlib.sha256(upload.getvalue()).hexdigest()
+                if signature != st.session_state.get("loaded_upload"):
+                    try:
+                        result = uploaded_result(upload.getvalue(), upload.name)
+                        remember(result)
+                        st.session_state.loaded_upload = signature
+                        st.success("Your poster is ready to preview.")
+                    except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
+                        st.error("This image could not be opened. Choose a valid PNG, JPEG or WebP under 25 MB and 25 million pixels.")
+            else:
+                st.session_state.pop("loaded_upload", None)
+            st.divider()
+            with st.expander("Open a local output folder"):
+                output_folder = st.text_input("Folder containing poster_preview.png", placeholder="C:/posters/OUTPUT_ALL")
+                if st.button("Load output", width="stretch"):
+                    try:
+                        remember(load_output(output_folder, "Imported poster"))
+                        st.success("Poster and available reports loaded.")
+                    except (OSError, ValueError):
+                        st.error("Check the folder path, poster_preview.png, and any JSON reports.")
+        else:
+            st.caption("Create a new poster with your connected source library.")
+            with st.form("generation_form", border=False):
+                brief = st.text_area("Describe your poster", "Create a premium promotional poster for a Hawaii vacation using the retrieved facts and relevant photographs.", height=145)
+                layout = st.selectbox("Layout direction", ["Automatic", "Magazine", "Split", "Editorial"], help="Automatic follows the selected reference poster.")
+                photos_dir = st.text_input("Photo folder", placeholder="C:/posters/OUTPUT_ALL/images", help="Existing local folder containing photographs matched to Pinecone image metadata.")
+                refs_dir = st.text_input("Reference poster folder (optional)", placeholder="C:/posters/Images_Sample_Poster")
+                with st.expander("Source library & API settings"):
+                    st.caption("Generation sends the brief, retrieved text, photos and reference images to OpenAI, and the query embedding to Pinecone. Keys are held in this session only.")
+                    openai_key = st.text_input("OpenAI API key", value=secret("OPENAI_API_KEY"), type="password")
+                    pinecone_key = st.text_input("Pinecone API key", value=secret("PINECONE_API_KEY") or secret("PINECONE"), type="password")
+                    index = st.text_input("Pinecone index", "pmdatest1")
+                    text_ns = st.text_input("Text namespace", "markdown-pages")
+                    image_ns = st.text_input("Image namespace", "image-descriptions")
+                    model = st.text_input("OpenAI model", "gpt-4.1-mini")
+                    embedding = st.text_input("Embedding model", "text-embedding-3-small", help="Must match the model used to index your library.")
+                    variations = st.slider("Layouts to review in Automatic mode", 1, 3, 3, help="A selected layout is rendered on its own. Automatic mode can compare up to three layouts; more variations make more API calls.")
+                st.caption("Portrait · 1200 × 1800 px · PNG + SVG")
+                generate = st.form_submit_button("Generate poster", icon=":material/auto_awesome:", type="primary", width="stretch")
+            if generate:
+                missing = []
+                if not brief.strip(): missing.append("a poster brief")
+                if not openai_key or not pinecone_key: missing.append("both API keys in the settings above")
+                if not photos_dir.strip() or not Path(photos_dir).is_dir(): missing.append("an existing photo folder")
+                if refs_dir.strip() and not Path(refs_dir).is_dir(): missing.append("an existing reference folder, or leave it blank")
+                if missing:
+                    st.error("Please provide " + "; ".join(missing) + ".")
+                else:
+                    with st.status("Creating your poster…", expanded=True) as status:
+                        try:
+                            from notebook_v5 import generate as generate_poster
+                            output_root = ROOT / "outputs"
+                            output_root.mkdir(exist_ok=True)
+                            output = Path(tempfile.mkdtemp(prefix="poster-", dir=output_root))
+                            config = dict(query=brief, layout=layout, photos_dir=photos_dir, references_dir=refs_dir,
+                                          index=index, text_namespace=text_ns, image_namespace=image_ns,
+                                          model=model, embedding_model=embedding, variations=variations, output_dir=str(output))
+                            generate_poster(config, openai_key, pinecone_key, progress=st.write)
+                            remember(load_output(output, brief[:55]))
+                            status.update(label="Your poster is ready", state="complete", expanded=False)
+                        except Exception as exc:
+                            # Avoid displaying SDK exception strings that may include request details.
+                            status.update(label="Generation could not finish", state="error", expanded=False)
+                            st.error(f"Generation stopped ({type(exc).__name__}). Check your credentials, model access, source namespaces, and local image folders, then try again.")
+        st.markdown('<p class="helper" style="margin-top:20px">A good poster starts with a clear idea.<br>Keep your brief focused on one message.</p>', unsafe_allow_html=True)
+
+    if len(st.session_state.history) > 1:
+        with st.expander("Recent posters · this session"):
+            for i, item in enumerate(st.session_state.history):
+                if st.button(item.name[:48], key=f"history_{i}", width="stretch"):
+                    st.session_state.result = item
+
+with workspace:
+    result = st.session_state.result
+    heading, badge = st.columns([3, 1.3])
+    with heading:
+        st.markdown('<div class="overline">02 / THE FINISHED PIECE</div>', unsafe_allow_html=True)
+        st.subheader("Your poster, in focus")
+    with badge:
+        st.markdown('<span class="pill">● &nbsp; Ready to preview</span>', unsafe_allow_html=True)
+
+    poster_tab, notes_tab, review_tab = st.tabs(["Poster preview", "Design & content", "Quality review"])
+    with poster_tab:
+        with st.container(key="preview"):
+            st.markdown('<div class="stage-label">THE CANVAS</div>', unsafe_allow_html=True)
+            zoom = st.select_slider("Preview size", ["Fit", "Large"], value="Fit", label_visibility="collapsed")
+            left, canvas, right = st.columns([1, 3.4 if zoom == "Fit" else 6, 1])
+            with canvas:
+                st.image(result.png, width="stretch", alt=f"Poster preview: {result.name}")
+            width, height = result.dimensions
+            st.markdown(f'<div class="stage-footer">{width:,} × {height:,} PX &nbsp; / &nbsp; PORTRAIT POSTER</div>' if height > width else f'<div class="stage-footer">{width:,} × {height:,} PX &nbsp; / &nbsp; POSTER PREVIEW</div>', unsafe_allow_html=True)
+        st.caption(f"{result.origin} · {len(result.png) / 1024:.0f} KB PNG")
+        download_png, download_svg, download_zip = st.columns(3)
+        with download_png:
+            st.download_button("Download PNG", result.png, "poster.png", "image/png", icon=":material/download:", type="primary", width="stretch", on_click="ignore")
+        with download_svg:
+            st.download_button("Download SVG", result.svg or b"", "poster.svg", "image/svg+xml", disabled=result.svg is None, help="Available for generated posters or imported output folders with poster.svg.", width="stretch", on_click="ignore")
+        with download_zip:
+            st.download_button("Download files", result.bundle(), "poster_files.zip", "application/zip", width="stretch", on_click="ignore")
+    with notes_tab:
+        st.markdown("### A look behind the design")
+        if not result.reports:
+            st.info("This image has no attached design report. Generate a poster or load a notebook output folder to explore its content plan and design choices.")
+        for key, label in (("poster_plan", "Content plan"), ("design_analysis", "Design direction"), ("retrieval_debug", "Retrieved sources & selected images")):
+            if key in result.reports:
+                with st.expander(label, expanded=key == "poster_plan"):
+                    st.json(result.reports[key])
+    with review_tab:
+        st.markdown("### The finishing checks")
+        if "poster_qa" in result.reports:
+            st.caption("Model assessment of layout and visual quality. Review the poster and source facts before sharing.")
+            st.json(result.reports["poster_qa"])
+        else:
+            st.info("No quality review file accompanies this preview. Generated posters include the notebook’s visual assessment and candidate scores.")
+st.markdown('<p class="helper" style="text-align:center;margin-top:32px">POSTER STUDIO &nbsp; ✳ &nbsp; FROM A CLEAR IDEA TO A LASTING IMPRESSION</p>', unsafe_allow_html=True)

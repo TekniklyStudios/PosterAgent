@@ -1,0 +1,5 @@
+streamlit>=1.67,<2
+Pillow>=11,<13
+openai>=2,<3
+pinecone>=7,<9
+resvg-py>=0.5,<1
