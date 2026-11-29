@@ -1,4 +1,4 @@
-# PosterAgent — Poster Studio
+# PosterAgent — Poster Studio (Alpha)
 
 A Streamlit interface adapted from the final V5 workflow in `PosterGenerator.ipynb`, with a large poster canvas, a green-and-cream design, and the original notebook's saved Hawaii poster. The app runs directly from this repository; the notebook and Colab are not required at runtime.
 
