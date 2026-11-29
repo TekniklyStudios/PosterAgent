@@ -7,3 +7,5 @@ outputs/
 .env.*
 !.env.example
 .DS_Store
+storage/
+.cache/

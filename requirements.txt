@@ -3,3 +3,4 @@ Pillow>=11,<13
 openai>=2,<3
 pinecone>=7,<9
 resvg-py>=0.5,<1
+requests>=2.32,<3

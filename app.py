@@ -8,8 +8,10 @@ import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
 from poster_files import PosterResult, load_output, uploaded_result
+from cloud_storage import DriveImageStore
 
 ROOT = Path(__file__).resolve().parent
+cloud_images = DriveImageStore(ROOT / "assets/cloud_library.json")
 st.set_page_config(page_title="Poster Studio", page_icon="✳", layout="wide")
 
 st.markdown("""
@@ -122,7 +124,10 @@ with controls:
             with st.form("generation_form", border=False):
                 brief = st.text_area("Describe your poster", "Create a premium promotional poster for a Hawaii vacation using the retrieved facts and relevant photographs.", height=145)
                 layout = st.selectbox("Layout direction", ["Automatic", "Magazine", "Split", "Editorial"], help="Automatic follows the selected reference poster.")
-                photos_dir = st.text_input("Photo folder", placeholder="C:/posters/OUTPUT_ALL/images", help="Existing local folder containing photographs matched to Pinecone image metadata.")
+                use_cloud = st.checkbox("Use shared cloud images", value=True, help="Load the connected Google Drive images automatically, preserving their filenames for Pinecone matching.")
+                if use_cloud:
+                    st.caption(f"{len(cloud_images.files)} photos connected from the shared Drive folder. No Google API key needed.")
+                photos_dir = st.text_input("Photo folder", placeholder="C:/posters/OUTPUT_ALL/images", disabled=use_cloud, help="Turn off shared cloud images to use an existing local photo folder.")
                 refs_dir = st.text_input("Reference poster folder (optional)", placeholder="C:/posters/Images_Sample_Poster")
                 with st.expander("Source library & API settings"):
                     st.caption("Generation sends the brief, retrieved text, photos and reference images to OpenAI, and the query embedding to Pinecone. Keys are held in this session only.")
@@ -140,7 +145,7 @@ with controls:
                 missing = []
                 if not brief.strip(): missing.append("a poster brief")
                 if not openai_key or not pinecone_key: missing.append("both API keys in the settings above")
-                if not photos_dir.strip() or not Path(photos_dir).is_dir(): missing.append("an existing photo folder")
+                if not use_cloud and (not photos_dir.strip() or not Path(photos_dir).is_dir()): missing.append("an existing photo folder")
                 if refs_dir.strip() and not Path(refs_dir).is_dir(): missing.append("an existing reference folder, or leave it blank")
                 if missing:
                     st.error("Please provide " + "; ".join(missing) + ".")
@@ -148,6 +153,11 @@ with controls:
                     with st.status("Creating your poster…", expanded=True) as status:
                         try:
                             from notebook_v5 import generate as generate_poster
+                            if use_cloud:
+                                st.write("Loading images from the shared cloud library…")
+                                cloud_progress = st.progress(0)
+                                photos_dir = str(cloud_images.ensure_available(lambda done, total: cloud_progress.progress(done / max(total, 1), text=f"{done} of {total} images checked")))
+                                cloud_progress.empty()
                             output_root = ROOT / "outputs"
                             output_root.mkdir(exist_ok=True)
                             output = Path(tempfile.mkdtemp(prefix="poster-", dir=output_root))
@@ -160,7 +170,8 @@ with controls:
                         except Exception as exc:
                             # Avoid displaying SDK exception strings that may include request details.
                             status.update(label="Generation could not finish", state="error", expanded=False)
-                            st.error(f"Generation stopped ({type(exc).__name__}). Check your credentials, model access, source namespaces, and local image folders, then try again.")
+                            st.error(f"Generation stopped ({type(exc).__name__}). Check your credentials, model access, source namespaces, and image library, then try again.")
+        st.caption(f"☁ Shared cloud library · {len(cloud_images.files)} images")
         st.markdown('<p class="helper" style="margin-top:20px">A good poster starts with a clear idea.<br>Keep your brief focused on one message.</p>', unsafe_allow_html=True)
 
     if len(st.session_state.history) > 1:
@@ -178,7 +189,7 @@ with workspace:
     with badge:
         st.markdown('<span class="pill">● &nbsp; Ready to preview</span>', unsafe_allow_html=True)
 
-    poster_tab, notes_tab, review_tab = st.tabs(["Poster preview", "Design & content", "Quality review"])
+    poster_tab, notes_tab, review_tab, library_tab = st.tabs(["Poster preview", "Design & content", "Quality review", "Image library"])
     with poster_tab:
         with st.container(key="preview"):
             st.markdown('<div class="stage-label">THE CANVAS</div>', unsafe_allow_html=True)
@@ -211,4 +222,30 @@ with workspace:
             st.json(result.reports["poster_qa"])
         else:
             st.info("No quality review file accompanies this preview. Generated posters include the notebook’s visual assessment and candidate scores.")
+    with library_tab:
+        st.markdown("### Your shared cloud images")
+        st.caption("Images live in Google Drive. Load them to browse the library or use them in a new poster. Your Drive files stay unchanged.")
+        st.link_button("Open shared Drive folder", cloud_images.folder_url, icon=":material/folder_open:")
+        if st.button("Load cloud images", key="sync_cloud_images", icon=":material/cloud_download:", width="stretch"):
+            with st.status("Loading the shared image library…", expanded=True) as library_status:
+                cloud_progress = st.progress(0)
+                summary = cloud_images.sync(lambda done, total: cloud_progress.progress(done / max(total, 1), text=f"{done} of {total} images checked"))
+                cloud_progress.empty()
+                if summary.failures:
+                    library_status.update(label=f"{summary.ready} of {summary.total} images ready — some need attention", state="error", expanded=True)
+                    st.error("Some images could not be loaded. Check their Drive sharing settings or retry. A changed file requires a refreshed library inventory.")
+                    st.write(list(summary.failures))
+                else:
+                    library_status.update(label=f"All {summary.total} cloud images are ready", state="complete", expanded=False)
+        ready_files = cloud_images.ready_files()
+        st.caption(f"{len(cloud_images.files)} images in the connected library · {len(ready_files)} loaded for this app")
+        if ready_files:
+            page_count = (len(ready_files) + 11) // 12
+            page = st.selectbox("Library page", range(1, page_count + 1), format_func=lambda value: f"Page {value} of {page_count}")
+            columns = st.columns(3)
+            for i, image_path in enumerate(ready_files[(page - 1) * 12:page * 12]):
+                with columns[i % 3]:
+                    st.image(str(image_path), caption=image_path.name, width="stretch", alt=f"Cloud library image: {image_path.name}")
+        else:
+            st.info("The cloud library is connected. Select Load cloud images to browse it; Generate mode also loads it automatically.")
 st.markdown('<p class="helper" style="text-align:center;margin-top:32px">POSTER STUDIO &nbsp; ✳ &nbsp; FROM A CLEAR IDEA TO A LASTING IMPRESSION</p>', unsafe_allow_html=True)

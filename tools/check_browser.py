@@ -1,7 +1,7 @@
 """Browser verification against a running local Streamlit server."""
 import argparse
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -18,10 +18,17 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Download PNG", exact=True).click()
     assert download.value.suggested_filename == "poster.png"
     assert page.get_by_role("button", name="Download SVG", exact=True).is_disabled()
+    page.get_by_role("tab", name="Image library", exact=True).click()
+    page.get_by_role("button", name="Load cloud images", exact=True).click()
+    page.get_by_text("All 68 cloud images are ready", exact=True).wait_for(timeout=120000)
+    expect(page.get_by_role("img", name="Cloud library image:", exact=False)).to_have_count(12)
+    page.screenshot(path=str(ROOT / "assets/cloud-library-preview.png"), full_page=True)
+    page.get_by_role("tab", name="Poster preview", exact=True).click()
     page.get_by_text("Upload", exact=True).click()
     page.get_by_test_id("stFileUploader").locator('input[type="file"]').set_input_files(str(ROOT / "assets/example_poster.png"))
     page.get_by_alt_text("Poster preview: example_poster").wait_for()
     page.get_by_text("Generate", exact=True).click()
+    assert page.get_by_role("checkbox", name="Use shared cloud images", exact=True).is_checked()
     page.get_by_role("button", name="Generate poster", exact=True).click()
     page.get_by_text("Please provide", exact=False).wait_for()
     assert page.get_by_test_id("stException").count() == 0
@@ -32,4 +39,4 @@ with sync_playwright() as playwright:
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Mobile horizontal overflow"
     page.screenshot(path=str(ROOT / "assets/interface-mobile.png"), full_page=True)
     browser.close()
-print("Browser checks passed: preview, PNG download, upload, validation, and mobile layout.")
+print("Browser checks passed: preview, cloud library, default cloud generation, PNG download, upload, validation, and mobile layout.")
