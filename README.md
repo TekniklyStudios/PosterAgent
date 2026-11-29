@@ -36,14 +36,23 @@ If `python` points at an unconfigured pyenv shim, use the full path to a working
 
 ## Use
 
-- **Example:** immediately view and download the actual PNG saved in the notebook. No API keys are required. The example does not include SVG or JSON files, so its SVG download is disabled.
+- **Generate (default):** enter a brief and choose a layout, then select **Generate poster**. The shared Drive image library is connected by default. The preview starts empty until an output is created; changing a brief or layout does not make API calls by itself.
+- **Example:** explicitly open and download the PNG saved in the notebook. It is labeled as an example, and switching back to Generate clears it. No API keys are required. The example does not include SVG or JSON files, so its SVG download is disabled.
 - **Upload:** preview PNG, JPEG or WebP posters. Alternatively, open a local output folder containing `poster_preview.png`; available `poster.svg` and JSON reports load alongside it.
-- **Generate:** enter a brief and choose a layout. The shared Drive image library is connected by default; no local photo folder or Google API key is required. Expand the settings to configure the OpenAI and Pinecone connections. Clicking **Generate poster** starts the adapted V5 workflow. An optional local reference-poster folder can guide the design.
+- **API settings:** configure the OpenAI and Pinecone connections. Server-configured keys stay on the server; the password fields remain empty and can optionally supply session-specific overrides. An optional local reference-poster folder can guide the design.
 - **Poster preview:** switch between Fit and Large; download PNG, SVG when available, or a ZIP containing the available output files.
 - **Design & content / Quality review:** inspect the content plan, design analysis, retrieval evidence, and model review when those files accompany the poster.
 - **Image library:** load and browse the 68 cloud images in a paginated gallery. Loading images does not require OpenAI or Pinecone keys.
 
 The last five posters remain available for the current browser session. Generated files are retained in separate folders under `outputs/`.
+
+Every successful run replaces the preview and downloads together and records the submitted brief in `generation_request.json`. The preview shows which brief produced it. A failed run keeps the previous poster with an explicit warning that no new poster was created; an example is never substituted for a failed generation. API failures, missing source text, and embedding configuration errors have actionable messages.
+
+## Streamlit Community Cloud
+
+Deploy `app.py` from the repository's `main` branch. `packages.txt` installs DejaVu fonts and fontconfig for the Linux renderer. Configure `OPENAI_API_KEY` and `PINECONE_API_KEY` in the app's Secrets using the TOML example below. Both services must be configured before generating; Drive access alone only provides images.
+
+After deployment, open Generate, enter a brief, check the source settings, and select **Generate poster**. Opening Example or loading cloud images does not create a new poster.
 
 ## Shared cloud image storage
 
@@ -92,7 +101,7 @@ On Windows the renderer uses Arial and Georgia. On Linux, install DejaVu Sans an
 python -m unittest discover -s tests -v
 ```
 
-The checks exercise upload conversion, ZIP exports, all three V5 renderers with mocked services, cloud downloads and integrity, retry behavior, rejection of unsafe filenames and invalid images, report loading, and generation with the cloud library selected. No credentials or paid requests are used.
+The checks exercise upload conversion, ZIP exports, all three V5 renderers with mocked services, cloud downloads and integrity, retry behavior, rejection of unsafe filenames and invalid images, report loading, and generation with the cloud library selected. Preview regression tests submit two briefs and verify that both displayed image and download payload change, that the latest result survives reruns, and that failures label the previous output. They also check that server keys are not copied into password fields. No credentials or paid requests are used.
 
 For browser checks, install `playwright` and Google Chrome, start the app, then run:
 

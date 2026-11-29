@@ -12,6 +12,8 @@ with sync_playwright() as playwright:
     page = browser.new_page(viewport={"width": 1440, "height": 1500}, device_scale_factor=1)
     page.goto(args.url, wait_until="networkidle")
     page.get_by_role("heading", name="Make something worth a second look.").wait_for()
+    expect(page.get_by_alt_text("Poster preview: Hawaii escape")).to_have_count(0)
+    page.get_by_text("Example", exact=True).click()
     page.get_by_alt_text("Poster preview: Hawaii escape").wait_for()
     page.screenshot(path=str(ROOT / "assets/interface-preview.png"), full_page=True)
     with page.expect_download() as download:

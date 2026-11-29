@@ -51,7 +51,7 @@ def load_output(folder, name):
     result = PosterResult(name, png, "Generated with V5")
     if (folder / "poster.svg").is_file():
         result.svg = (folder / "poster.svg").read_bytes()
-    for key in ("poster_plan", "design_analysis", "poster_qa", "retrieval_debug"):
+    for key in ("poster_plan", "design_analysis", "poster_qa", "retrieval_debug", "generation_request"):
         path = folder / (key + ".json")
         if path.is_file():
             result.reports[key] = json.loads(path.read_text(encoding="utf-8"))

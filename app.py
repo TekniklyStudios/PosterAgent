@@ -1,7 +1,9 @@
 """Run from this directory with: python -m streamlit run app.py"""
 import hashlib
+import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import streamlit as st
@@ -9,6 +11,7 @@ from PIL import Image, UnidentifiedImageError
 
 from poster_files import PosterResult, load_output, uploaded_result
 from cloud_storage import DriveImageStore
+from generation_errors import generation_error_message
 
 ROOT = Path(__file__).resolve().parent
 cloud_images = DriveImageStore(ROOT / "assets/cloud_library.json")
@@ -66,11 +69,49 @@ def remember(result):
     history = [old for old in st.session_state.history if hashlib.sha256(old.png).hexdigest() != current]
     st.session_state.history = [result, *history][:5]
     st.session_state.result = result
+    st.session_state.generation_error = None
 
 
-if "result" not in st.session_state:
-    st.session_state.result = example()
-    st.session_state.history = [st.session_state.result]
+def change_mode():
+    st.session_state.pop("loaded_upload", None)
+    st.session_state.generation_error = None
+    if st.session_state.workspace_mode == "Example":
+        remember(example())
+    elif st.session_state.result is not None and st.session_state.result.origin == "Saved notebook example":
+        st.session_state.result = None
+
+
+def render_preview(result):
+    if result is None:
+        st.info("Your new poster will appear here. Enter a brief, check the API settings, and select Generate poster. You can also choose Example or Upload.")
+        return
+    with st.container(key="preview"):
+        st.markdown('<div class="stage-label">THE CANVAS</div>', unsafe_allow_html=True)
+        zoom = st.select_slider("Preview size", ["Fit", "Large"], value="Fit", label_visibility="collapsed")
+        left, canvas, right = st.columns([1, 3.4 if zoom == "Fit" else 6, 1])
+        with canvas:
+            st.image(result.png, width="stretch", alt=f"Poster preview: {result.name}")
+        width, height = result.dimensions
+        st.markdown(f'<div class="stage-footer">{width:,} × {height:,} PX &nbsp; / &nbsp; POSTER PREVIEW</div>', unsafe_allow_html=True)
+    st.caption(f"{result.origin} · {len(result.png) / 1024:.0f} KB PNG")
+    request = result.reports.get("generation_request", {})
+    if request:
+        st.caption(f"Generated for: {request['query']}")
+    download_png, download_svg, download_zip = st.columns(3)
+    with download_png:
+        st.download_button("Download PNG", result.png, "poster.png", "image/png", icon=":material/download:", type="primary", width="stretch", on_click="ignore")
+    with download_svg:
+        st.download_button("Download SVG", result.svg or b"", "poster.svg", "image/svg+xml", disabled=result.svg is None, help="Available for generated posters or imported output folders with poster.svg.", width="stretch", on_click="ignore")
+    with download_zip:
+        st.download_button("Download files", result.bundle(), "poster_files.zip", "application/zip", width="stretch", on_click="ignore")
+
+
+if st.session_state.get("preview_schema") != 2:
+    prior = st.session_state.get("result")
+    st.session_state.result = prior if prior is not None and prior.origin != "Saved notebook example" else None
+    st.session_state.history = st.session_state.get("history", [])
+    st.session_state.generation_error = None
+    st.session_state.preview_schema = 2
 
 brand, detail = st.columns([3, 2])
 with brand:
@@ -87,7 +128,7 @@ with controls:
     with st.container(key="controls"):
         st.markdown('<div class="overline">01 / THE CREATIVE BRIEF</div>', unsafe_allow_html=True)
         st.subheader("What are we making?")
-        mode = st.segmented_control("Workspace mode", ["Example", "Upload", "Generate"], default="Example", label_visibility="collapsed", width="stretch", on_change=lambda: st.session_state.pop("loaded_upload", None))
+        mode = st.segmented_control("Workspace mode", ["Generate", "Example", "Upload"], default="Generate", key="workspace_mode", label_visibility="collapsed", width="stretch", on_change=change_mode)
         if mode == "Example":
             st.markdown("A Hawaii getaway, brought to life.")
             st.caption("Explore the finished poster saved in your notebook. No setup needed.")
@@ -121,8 +162,10 @@ with controls:
                         st.error("Check the folder path, poster_preview.png, and any JSON reports.")
         else:
             st.caption("Create a new poster with your connected source library.")
-            with st.form("generation_form", border=False):
-                brief = st.text_area("Describe your poster", "Create a premium promotional poster for a Hawaii vacation using the retrieved facts and relevant photographs.", height=145)
+            server_openai_key = secret("OPENAI_API_KEY")
+            server_pinecone_key = secret("PINECONE_API_KEY") or secret("PINECONE")
+            with st.container():
+                brief = st.text_area("Describe your poster", "Create a premium promotional poster for a Hawaii vacation using the retrieved facts and relevant photographs.", height=145, key="poster_brief")
                 layout = st.selectbox("Layout direction", ["Automatic", "Magazine", "Split", "Editorial"], help="Automatic follows the selected reference poster.")
                 use_cloud = st.checkbox("Use shared cloud images", value=True, help="Load the connected Google Drive images automatically, preserving their filenames for Pinecone matching.")
                 if use_cloud:
@@ -131,8 +174,11 @@ with controls:
                 refs_dir = st.text_input("Reference poster folder (optional)", placeholder="C:/posters/Images_Sample_Poster")
                 with st.expander("Source library & API settings"):
                     st.caption("Generation sends the brief, retrieved text, photos and reference images to OpenAI, and the query embedding to Pinecone. Keys are held in this session only.")
-                    openai_key = st.text_input("OpenAI API key", value=secret("OPENAI_API_KEY"), type="password")
-                    pinecone_key = st.text_input("Pinecone API key", value=secret("PINECONE_API_KEY") or secret("PINECONE"), type="password")
+                    st.caption(f"OpenAI: {'configured on server' if server_openai_key else 'key needed'} · Pinecone: {'configured on server' if server_pinecone_key else 'key needed'}")
+                    entered_openai_key = st.text_input("OpenAI API key", type="password", placeholder="Configured on server" if server_openai_key else "Enter your OpenAI key", help="Leave blank to use a server-configured key.", key="openai_key_override")
+                    entered_pinecone_key = st.text_input("Pinecone API key", type="password", placeholder="Configured on server" if server_pinecone_key else "Enter your Pinecone key", help="Leave blank to use a server-configured key.", key="pinecone_key_override")
+                    openai_key = entered_openai_key.strip() or server_openai_key
+                    pinecone_key = entered_pinecone_key.strip() or server_pinecone_key
                     index = st.text_input("Pinecone index", "pmdatest1")
                     text_ns = st.text_input("Text namespace", "markdown-pages")
                     image_ns = st.text_input("Image namespace", "image-descriptions")
@@ -140,7 +186,7 @@ with controls:
                     embedding = st.text_input("Embedding model", "text-embedding-3-small", help="Must match the model used to index your library.")
                     variations = st.slider("Layouts to review in Automatic mode", 1, 3, 3, help="A selected layout is rendered on its own. Automatic mode can compare up to three layouts; more variations make more API calls.")
                 st.caption("Portrait · 1200 × 1800 px · PNG + SVG")
-                generate = st.form_submit_button("Generate poster", icon=":material/auto_awesome:", type="primary", width="stretch")
+                generate = st.button("Generate poster", icon=":material/auto_awesome:", type="primary", width="stretch")
             if generate:
                 missing = []
                 if not brief.strip(): missing.append("a poster brief")
@@ -148,8 +194,9 @@ with controls:
                 if not use_cloud and (not photos_dir.strip() or not Path(photos_dir).is_dir()): missing.append("an existing photo folder")
                 if refs_dir.strip() and not Path(refs_dir).is_dir(): missing.append("an existing reference folder, or leave it blank")
                 if missing:
-                    st.error("Please provide " + "; ".join(missing) + ".")
+                    st.session_state.generation_error = "Please provide " + "; ".join(missing) + "."
                 else:
+                    st.session_state.generation_error = None
                     with st.status("Creating your poster…", expanded=True) as status:
                         try:
                             from notebook_v5 import generate as generate_poster
@@ -165,12 +212,16 @@ with controls:
                                           index=index, text_namespace=text_ns, image_namespace=image_ns,
                                           model=model, embedding_model=embedding, variations=variations, output_dir=str(output))
                             generate_poster(config, openai_key, pinecone_key, progress=st.write)
-                            remember(load_output(output, brief[:55]))
+                            (output / "generation_request.json").write_text(json.dumps({"query": brief, "layout": layout, "created_at": datetime.now(timezone.utc).isoformat(), "run_id": output.name}), encoding="utf-8")
+                            new_result = load_output(output, brief[:55])
+                            new_result.name = new_result.reports.get("poster_plan", {}).get("headline") or brief[:55]
+                            remember(new_result)
                             status.update(label="Your poster is ready", state="complete", expanded=False)
                         except Exception as exc:
-                            # Avoid displaying SDK exception strings that may include request details.
                             status.update(label="Generation could not finish", state="error", expanded=False)
-                            st.error(f"Generation stopped ({type(exc).__name__}). Check your credentials, model access, source namespaces, and image library, then try again.")
+                            st.session_state.generation_error = generation_error_message(exc)
+            if st.session_state.generation_error:
+                st.error(st.session_state.generation_error)
         st.caption(f"☁ Shared cloud library · {len(cloud_images.files)} images")
         st.markdown('<p class="helper" style="margin-top:20px">A good poster starts with a clear idea.<br>Keep your brief focused on one message.</p>', unsafe_allow_html=True)
 
@@ -182,44 +233,40 @@ with controls:
 
 with workspace:
     result = st.session_state.result
+    reports = result.reports if result is not None else {}
     heading, badge = st.columns([3, 1.3])
     with heading:
-        st.markdown('<div class="overline">02 / THE FINISHED PIECE</div>', unsafe_allow_html=True)
+        st.markdown('<div class="overline">02 / YOUR POSTER</div>', unsafe_allow_html=True)
         st.subheader("Your poster, in focus")
     with badge:
-        st.markdown('<span class="pill">● &nbsp; Ready to preview</span>', unsafe_allow_html=True)
+        preview_label = "Awaiting generation" if result is None else ("Previous poster" if st.session_state.generation_error else ("Example poster" if result.origin == "Saved notebook example" else "Ready to preview"))
+        st.markdown(f'<span class="pill">● &nbsp; {preview_label}</span>', unsafe_allow_html=True)
+
+    if st.session_state.generation_error and result is not None:
+        st.warning("No new poster was created. The preview below is the previous poster.")
+    elif result is not None and result.origin == "Saved notebook example":
+        st.info("This is the saved notebook example. Choose Generate to create a poster from your own brief.")
+    elif mode == "Generate" and reports.get("generation_request"):
+        rendered_request = reports["generation_request"]
+        if rendered_request.get("query") != brief or rendered_request.get("layout") != layout:
+            st.info("The preview uses your previous brief or layout. Select Generate poster to apply your changes.")
 
     poster_tab, notes_tab, review_tab, library_tab = st.tabs(["Poster preview", "Design & content", "Quality review", "Image library"])
     with poster_tab:
-        with st.container(key="preview"):
-            st.markdown('<div class="stage-label">THE CANVAS</div>', unsafe_allow_html=True)
-            zoom = st.select_slider("Preview size", ["Fit", "Large"], value="Fit", label_visibility="collapsed")
-            left, canvas, right = st.columns([1, 3.4 if zoom == "Fit" else 6, 1])
-            with canvas:
-                st.image(result.png, width="stretch", alt=f"Poster preview: {result.name}")
-            width, height = result.dimensions
-            st.markdown(f'<div class="stage-footer">{width:,} × {height:,} PX &nbsp; / &nbsp; PORTRAIT POSTER</div>' if height > width else f'<div class="stage-footer">{width:,} × {height:,} PX &nbsp; / &nbsp; POSTER PREVIEW</div>', unsafe_allow_html=True)
-        st.caption(f"{result.origin} · {len(result.png) / 1024:.0f} KB PNG")
-        download_png, download_svg, download_zip = st.columns(3)
-        with download_png:
-            st.download_button("Download PNG", result.png, "poster.png", "image/png", icon=":material/download:", type="primary", width="stretch", on_click="ignore")
-        with download_svg:
-            st.download_button("Download SVG", result.svg or b"", "poster.svg", "image/svg+xml", disabled=result.svg is None, help="Available for generated posters or imported output folders with poster.svg.", width="stretch", on_click="ignore")
-        with download_zip:
-            st.download_button("Download files", result.bundle(), "poster_files.zip", "application/zip", width="stretch", on_click="ignore")
+        render_preview(result)
     with notes_tab:
         st.markdown("### A look behind the design")
-        if not result.reports:
+        if not reports:
             st.info("This image has no attached design report. Generate a poster or load a notebook output folder to explore its content plan and design choices.")
         for key, label in (("poster_plan", "Content plan"), ("design_analysis", "Design direction"), ("retrieval_debug", "Retrieved sources & selected images")):
-            if key in result.reports:
+            if key in reports:
                 with st.expander(label, expanded=key == "poster_plan"):
-                    st.json(result.reports[key])
+                    st.json(reports[key])
     with review_tab:
         st.markdown("### The finishing checks")
-        if "poster_qa" in result.reports:
+        if "poster_qa" in reports:
             st.caption("Model assessment of layout and visual quality. Review the poster and source facts before sharing.")
-            st.json(result.reports["poster_qa"])
+            st.json(reports["poster_qa"])
         else:
             st.info("No quality review file accompanies this preview. Generated posters include the notebook’s visual assessment and candidate scores.")
     with library_tab:
@@ -249,3 +296,4 @@ with workspace:
         else:
             st.info("The cloud library is connected. Select Load cloud images to browse it; Generate mode also loads it automatically.")
 st.markdown('<p class="helper" style="text-align:center;margin-top:32px">POSTER STUDIO &nbsp; ✳ &nbsp; FROM A CLEAR IDEA TO A LASTING IMPRESSION</p>', unsafe_allow_html=True)
+st.markdown('<span hidden data-preview-version="2"></span>', unsafe_allow_html=True)
